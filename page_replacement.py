@@ -1,25 +1,62 @@
+"""
+Page Replacement Simulator
+==========================
+
+Simulates three page-replacement algorithms used by operating systems:
+
+  FIFO    - evict the page that was loaded first (the oldest one).
+  LRU     - evict the page that was used least recently.
+  Optimal - evict the page that will not be needed for the longest time.
+
+How to run:
+  python page_replacement.py          desktop window (tkinter)
+  python page_replacement.py --cli    text menu in the console
+  python page_replacement.py --test   run the unit tests
+
+Words used in this file:
+  reference string - the list of pages a program asks for, in order.
+  frame            - one slot of physical memory; it holds one page.
+  hit              - the requested page is already in a frame.
+  fault            - the requested page is not in memory and must be loaded.
+
+File layout:
+  1. Data classes      4. Running and comparing    7. Desktop GUI
+  2. Input checks      5. Text output              8. Unit tests
+  3. The algorithms    6. Console menu             9. Program start
+"""
+import math
 import sys
 import unittest
 from dataclasses import dataclass, field
 from typing import List, Optional
 
 
+# =====================================================================
+# 1. DATA CLASSES: one step of a simulation, and one full run
+# =====================================================================
+
 @dataclass
 class Step:
-    index: int
-    page: int
-    frames: List[Optional[int]]
-    hit: bool
-    replaced: Optional[int] = None
-    reason: str = ""
+    """What memory looks like right after one page request."""
+    index: int                      # position in the reference string (starts at 1)
+    page: int                       # the page that was requested
+    frames: List[Optional[int]]     # page in each frame after this step (None = empty)
+    hit: bool                       # True = hit, False = fault
+    replaced: Optional[int] = None  # page that was evicted, if any
+    reason: str = ""                # short explanation shown to the user
 
 
 @dataclass
 class SimulationResult:
+    """Every step of one algorithm run, plus the summary numbers."""
     algorithm: str
     reference_string: List[int]
     num_frames: int
     steps: List[Step] = field(default_factory=list)
+
+    def record(self, index, page, frames, hit, reason, replaced=None):
+        """Save one step. frames is copied, so later changes do not alter this step."""
+        self.steps.append(Step(index, page, list(frames), hit, replaced, reason))
 
     @property
     def hits(self) -> int:
@@ -27,7 +64,7 @@ class SimulationResult:
 
     @property
     def faults(self) -> int:
-        return sum(1 for s in self.steps if not s.hit)
+        return self.total - self.hits
 
     @property
     def total(self) -> int:
@@ -43,10 +80,16 @@ class SimulationResult:
 
     @property
     def final_frames(self) -> List[Optional[int]]:
+        """Frames after the last step (all empty if there were no steps)."""
         return list(self.steps[-1].frames) if self.steps else [None] * self.num_frames
 
 
+# =====================================================================
+# 2. INPUT CHECKS: turn user text into clean values, or raise ValueError
+# =====================================================================
+
 def parse_reference_string(text: str) -> List[int]:
+    """Turn text like "7, 0 1" into [7, 0, 1]. Commas and spaces both separate pages."""
     tokens = text.replace(",", " ").split()
     if not tokens:
         raise ValueError("Reference string is empty.")
@@ -63,6 +106,7 @@ def parse_reference_string(text: str) -> List[int]:
 
 
 def validate_frames(value) -> int:
+    """Return the number of frames as an int; it must be 1 or more."""
     try:
         n = int(value)
     except (ValueError, TypeError):
@@ -72,104 +116,115 @@ def validate_frames(value) -> int:
     return n
 
 
+# =====================================================================
+# 3. THE ALGORITHMS
+#
+# All three walk the reference string one page at a time. For each page:
+#   HIT                  - page is already in a frame, so nothing is loaded.
+#   FAULT, free frame    - load the page into the first empty frame.
+#   FAULT, memory full   - pick a "victim" page and put the new page in its frame.
+#
+# The only difference between the three is HOW they pick the victim.
+# "time" below is the position of the current request: 1, 2, 3, ...
+# =====================================================================
+
 def fifo(refs: List[int], num_frames: int) -> SimulationResult:
+    """First-In, First-Out: evict the page that has been in memory the longest."""
     result = SimulationResult("FIFO", list(refs), num_frames)
     frames: List[Optional[int]] = [None] * num_frames
-    next_victim = 0
+    oldest = 0  # frame holding the oldest page; frames fill 0, 1, 2, ... so it starts at 0
 
-    for i, page in enumerate(refs, start=1):
+    for time, page in enumerate(refs, start=1):
         if page in frames:
-            result.steps.append(Step(i, page, list(frames), True,
-                                     reason="Page already in memory"))
+            result.record(time, page, frames, hit=True, reason="Page already in memory")
         elif None in frames:
             frames[frames.index(None)] = page
-            result.steps.append(Step(i, page, list(frames), False,
-                                     reason="Free frame available"))
+            result.record(time, page, frames, hit=False, reason="Free frame available")
         else:
-            victim = frames[next_victim]
-            frames[next_victim] = page
-            next_victim = (next_victim + 1) % num_frames
-            result.steps.append(Step(i, page, list(frames), False, victim,
-                                     f"Replaced oldest page {victim}"))
+            victim = frames[oldest]
+            frames[oldest] = page
+            oldest = (oldest + 1) % num_frames  # next frame now holds the oldest page (wraps to 0)
+            result.record(time, page, frames, hit=False, replaced=victim,
+                          reason=f"Replaced oldest page {victim}")
     return result
 
 
 def lru(refs: List[int], num_frames: int) -> SimulationResult:
+    """Least Recently Used: evict the page whose last use is furthest in the past."""
     result = SimulationResult("LRU", list(refs), num_frames)
     frames: List[Optional[int]] = [None] * num_frames
-    last_used = {}
+    last_used = {}  # page -> time it was last requested
 
-    for i, page in enumerate(refs, start=1):
+    for time, page in enumerate(refs, start=1):
         if page in frames:
-            last_used[page] = i
-            result.steps.append(Step(i, page, list(frames), True,
-                                     reason="Page already in memory (recency updated)"))
+            last_used[page] = time
+            result.record(time, page, frames, hit=True,
+                          reason="Page already in memory (recency updated)")
         elif None in frames:
             frames[frames.index(None)] = page
-            last_used[page] = i
-            result.steps.append(Step(i, page, list(frames), False,
-                                     reason="Free frame available"))
+            last_used[page] = time
+            result.record(time, page, frames, hit=False, reason="Free frame available")
         else:
-            slot = min(range(num_frames), key=lambda s: last_used[frames[s]])
-            victim = frames[slot]
+            victim = min(frames, key=lambda p: last_used[p])  # smallest time = used longest ago
             victim_last = last_used[victim]
-            frames[slot] = page
-            last_used[page] = i
-            result.steps.append(Step(i, page, list(frames), False, victim,
-                                     f"Replaced least recently used page {victim} "
-                                     f"(last used at ref {victim_last})"))
+            frames[frames.index(victim)] = page
+            last_used[page] = time
+            result.record(time, page, frames, hit=False, replaced=victim,
+                          reason=f"Replaced least recently used page {victim} "
+                                 f"(last used at ref {victim_last})")
     return result
 
 
 def optimal(refs: List[int], num_frames: int) -> SimulationResult:
+    """Optimal: evict the page that will not be needed for the longest time.
+
+    It must know the future, so a real OS cannot use it. It gives the lowest
+    possible number of faults, which makes it the yardstick for the others.
+    """
     result = SimulationResult("Optimal", list(refs), num_frames)
     frames: List[Optional[int]] = [None] * num_frames
-    load_time = {}
+    load_time = {}  # page -> time it was loaded (only used to break ties)
 
-    for i, page in enumerate(refs, start=1):
+    for time, page in enumerate(refs, start=1):
         if page in frames:
-            result.steps.append(Step(i, page, list(frames), True,
-                                     reason="Page already in memory"))
-            continue
-        if None in frames:
+            result.record(time, page, frames, hit=True, reason="Page already in memory")
+        elif None in frames:
             frames[frames.index(None)] = page
-            load_time[page] = i
-            result.steps.append(Step(i, page, list(frames), False,
-                                     reason="Free frame available"))
-            continue
-
-        future = refs[i:]
-        best_slot, best_key, best_next = None, None, None
-        for s in range(num_frames):
-            p = frames[s]
-            if p in future:
-                nxt = future.index(p) + i + 1
-                key = (nxt, 0)
-            else:
-                nxt = None
-                key = (float("inf"), -load_time[p])
-            if best_key is None or key > best_key:
-                best_slot, best_key, best_next = s, key, nxt
-
-        victim = frames[best_slot]
-        frames[best_slot] = page
-        load_time[page] = i
-        if best_next is None:
-            why = f"Replaced page {victim} (never used again)"
+            load_time[page] = time
+            result.record(time, page, frames, hit=False, reason="Free frame available")
         else:
-            why = f"Replaced page {victim} (next used at ref {best_next}, farthest)"
-        result.steps.append(Step(i, page, list(frames), False, victim, why))
+            future = refs[time:]  # the requests that come after this one
+            never_again = [p for p in frames if p not in future]
+            if never_again:
+                # A page that is never needed again is the perfect victim.
+                # If there are several, evict the one loaded first (like FIFO).
+                victim = min(never_again, key=lambda p: load_time[p])
+                reason = f"Replaced page {victim} (never used again)"
+            else:
+                # Every page is needed again: evict the one needed farthest in the future.
+                victim = max(frames, key=future.index)
+                next_use = time + 1 + future.index(victim)
+                reason = f"Replaced page {victim} (next used at ref {next_use}, farthest)"
+            frames[frames.index(victim)] = page
+            load_time[page] = time
+            result.record(time, page, frames, hit=False, replaced=victim, reason=reason)
     return result
 
+
+# =====================================================================
+# 4. RUNNING AND COMPARING
+# =====================================================================
 
 ALGORITHMS = {"FIFO": fifo, "LRU": lru, "Optimal": optimal}
 
 
 def run_all(refs: List[int], num_frames: int):
+    """Run every algorithm on the same input."""
     return [fn(refs, num_frames) for fn in ALGORITHMS.values()]
 
 
 def best_algorithm(results) -> str:
+    """Name(s) of the algorithm(s) with the fewest faults, e.g. "Optimal" or "LRU, Optimal"."""
     fewest = min(r.faults for r in results)
     return ", ".join(r.algorithm for r in results if r.faults == fewest)
 
@@ -178,11 +233,17 @@ DEFAULT_REFS = "7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1"
 DEFAULT_FRAMES = "3"
 
 
+# =====================================================================
+# 5. TEXT OUTPUT: tables printed by the console menu
+# =====================================================================
+
 def fmt_frames(frames):
+    """[7, None, 1] -> " 7 |  - |  1" """
     return " | ".join(f"{'-' if f is None else f:>2}" for f in frames)
 
 
 def render_trace(result) -> str:
+    """One algorithm's run as a table: one row per request, one column per frame."""
     n = result.num_frames
     lines = [f"=== {result.algorithm} ===",
              f"Reference string : {' '.join(map(str, result.reference_string))}",
@@ -206,6 +267,7 @@ def render_trace(result) -> str:
 
 
 def render_comparison(results) -> str:
+    """Side-by-side summary of all algorithms."""
     lines = ["=== COMPARISON ===",
              f"{'Algorithm':<10} {'Hits':>5} {'Faults':>7} {'Hit %':>8} {'Fault %':>8}",
              "-" * 42]
@@ -219,7 +281,13 @@ def render_comparison(results) -> str:
     return "\n".join(lines)
 
 
+# =====================================================================
+# 6. CONSOLE MENU (python page_replacement.py --cli)
+# =====================================================================
+
 def read_inputs_cli():
+    """Ask for the reference string and frame count until both are valid.
+    Pressing Enter uses the default shown in brackets."""
     while True:
         try:
             refs = parse_reference_string(
@@ -234,7 +302,7 @@ def read_inputs_cli():
 def cli():
     menu = ("\n" + "=" * 36 + "\n PAGE REPLACEMENT SIMULATOR\n" + "=" * 36 +
             "\n1. FIFO\n2. LRU\n3. Optimal\n4. Compare All Algorithms\n5. Exit\n")
-    names = list(ALGORITHMS)
+    names = list(ALGORITHMS)  # ["FIFO", "LRU", "Optimal"], so option 1 -> names[0]
     while True:
         print(menu)
         choice = input("Select option: ").strip()
@@ -255,10 +323,15 @@ def cli():
             print("\n" + render_trace(r))
 
 
+# =====================================================================
+# 7. DESKTOP GUI (tkinter). Only shows results; all the logic is above.
+# =====================================================================
+
 def gui():
     import tkinter as tk
     from tkinter import ttk, messagebox, font as tkfont
 
+    # ---- Colors ----
     BG = "#f5f7fb"
     CARD = "#ffffff"
     BORDER = "#e3e8f2"
@@ -274,6 +347,7 @@ def gui():
     FAULT = "#e03131"
     FAULT_LIGHT = "#ffe3e3"
 
+    # ---- Main window ----
     root = tk.Tk()
     root.title("Page Replacement Simulator")
     root.geometry("1040x760")
@@ -281,9 +355,11 @@ def gui():
     root.configure(bg=BG)
 
     def make_icon(size=32):
+        """Draw the window icon: a blue rounded square with four small squares."""
         icon = tk.PhotoImage(width=size, height=size)
         radius = 8
         for y in range(size):
+            # Near the top and bottom edge, indent the row so the corners look round.
             edge = min(y + 0.5, size - y - 0.5)
             inset = 0
             if edge < radius:
@@ -297,6 +373,7 @@ def gui():
     app_icon = make_icon()
     root.iconphoto(True, app_icon)
 
+    # ---- Fonts and widget styles ----
     available = set(tkfont.families())
     family = next((f for f in ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Ubuntu", "DejaVu Sans")
                    if f in available), tkfont.nametofont("TkDefaultFont").actual("family"))
@@ -318,12 +395,15 @@ def gui():
                         bordercolor=CARD, lightcolor=TRACK, darkcolor=TRACK,
                         arrowcolor=MUTED)
 
+    # ---- Values typed or picked by the user ----
     refs_var = tk.StringVar(value=DEFAULT_REFS)
     frames_var = tk.StringVar(value=DEFAULT_FRAMES)
     algo_var = tk.StringVar(value="Compare All")
     status_var = tk.StringVar(value="Pick an algorithm and press Run.")
 
+    # ---- Small reusable widgets ----
     def make_button(parent, text, command, bg, hover, fg="white"):
+        """A flat button made from a Label, so its colors look the same on every OS."""
         label = tk.Label(parent, text=text, bg=bg, fg=fg, font=font(10, "bold"),
                          padx=18, pady=10, cursor="hand2")
         label.bind("<Button-1>", lambda e: command())
@@ -332,6 +412,7 @@ def gui():
         return label
 
     def make_segmented(parent, options, var):
+        """A row of options where clicking one selects it (like radio buttons)."""
         labels = {}
 
         def refresh(*_):
@@ -349,11 +430,13 @@ def gui():
         var.trace_add("write", refresh)
         refresh()
 
+    # ---- Title ----
     tk.Label(root, text="Page Replacement Simulator", bg=BG, fg=TEXT, anchor="w",
              font=font(18, "bold")).pack(fill="x", padx=28, pady=(22, 0))
     tk.Label(root, text="Compare FIFO, LRU and Optimal on any page-reference string",
              bg=BG, fg=MUTED, anchor="w", font=font(10)).pack(fill="x", padx=28)
 
+    # ---- Input form: reference string | frames | algorithm | buttons ----
     card = tk.Frame(root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
     card.pack(fill="x", padx=28, pady=(16, 0))
     form = tk.Frame(card, bg=CARD)
@@ -386,11 +469,13 @@ def gui():
                             font=font(10))
     status_label.pack(fill="x", padx=28, pady=(10, 0))
 
+    # ---- Results area: one notebook tab per algorithm ----
     results = tk.Frame(root, bg=BG)
     results.pack(fill="both", expand=True, padx=28, pady=(10, 22))
     notebook = ttk.Notebook(results)
     notebook.pack(fill="both", expand=True)
 
+    # Message shown in the results area before the first run.
     placeholder = tk.Frame(results, bg=BG)
     tk.Label(placeholder, text="No simulation yet", bg=BG, fg=TEXT,
              font=font(15, "bold")).pack()
@@ -404,7 +489,7 @@ def gui():
     def hide_placeholder():
         placeholder.place_forget()
 
-    scrollers = {}
+    scrollers = {}  # tab id -> its scrolling canvas, used by the mouse wheel
 
     def clear_tabs():
         for tab in notebook.tabs():
@@ -414,6 +499,7 @@ def gui():
         scrollers.clear()
 
     def add_scrolling_tab(title):
+        """Add a tab with a vertical scrollbar. Returns the frame to put content in."""
         outer = ttk.Frame(notebook)
         canvas = tk.Canvas(outer, bg=BG, highlightthickness=0, yscrollincrement=20)
         vbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
@@ -429,6 +515,7 @@ def gui():
         return inner
 
     def on_wheel(event):
+        """Scroll the open tab. Linux sends Button-4/5; Windows and macOS send a delta."""
         canvas = scrollers.get(str(notebook.select()))
         if canvas is None:
             return
@@ -451,6 +538,7 @@ def gui():
         return tk.Label(parent, text=text, bg=BG, fg=TEXT, anchor="w", font=font(11, "bold"))
 
     def stat_card(parent, caption, value, color):
+        """A small box with a big number and a caption under it."""
         box = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         tk.Frame(box, bg=color, height=3).pack(fill="x")
         tk.Label(box, text=value, font=font(22, "bold"), fg=color, bg=CARD,
@@ -460,6 +548,8 @@ def gui():
         return box
 
     def draw_trace(canvas, result, cw, ch, label_w, pad, total_w, total_h):
+        """Grid view. One column per request. Rows: requested page, each frame, H/F result.
+        cw/ch = cell width/height, label_w = width of the row names on the left."""
         n = result.num_frames
         canvas.delete("all")
 
@@ -486,6 +576,7 @@ def gui():
                 if value is None:
                     cell(col, r, CELL, "-", "#b9c0d4")
                 elif value == s.page:
+                    # Highlight the frame that holds the requested page (green hit, red fault).
                     cell(col, r, HIT_LIGHT if s.hit else FAULT_LIGHT, str(value),
                          HIT_DARK if s.hit else FAULT, "bold")
                 else:
@@ -501,11 +592,13 @@ def gui():
         canvas.create_polygon(points, smooth=True, fill=fill, outline="")
 
     def log_layout(n):
+        """For n frames: chips per line (max 8), number of lines, row height in pixels."""
         per_line = min(n, 8)
-        lines = -(-n // per_line)
+        lines = math.ceil(n / per_line)
         return per_line, lines, max(44, lines * 34 + 14)
 
     def draw_log(canvas, result):
+        """Step-by-step table: page, frames as chips, HIT/FAULT badge, evicted page, note."""
         canvas.delete("all")
         width = canvas.winfo_width()
         if width < 200:
@@ -513,6 +606,7 @@ def gui():
         n = result.num_frames
         head_h, chip_w, chip_h, gap = 34, 34, 28, 6
         per_line, lines, row_h = log_layout(n)
+        # x position of each column ("_c" = center of the column, "_x" = left edge)
         page_c = 46
         frames_x = 100
         frames_w = max(140, per_line * (chip_w + gap))
@@ -529,6 +623,7 @@ def gui():
             canvas.create_text(x, head_h / 2, text=text, anchor=anchor, fill=TEXT,
                                font=font(9, "bold"))
 
+        chips_h = lines * (chip_h + gap) - gap  # height of all chip lines stacked together
         for i, s in enumerate(result.steps):
             top = head_h + i * row_h
             mid = top + row_h / 2
@@ -540,7 +635,7 @@ def gui():
 
             for k, value in enumerate(s.frames):
                 x0 = frames_x + (k % per_line) * (chip_w + gap)
-                cy = mid - (lines * (chip_h + gap) - gap) / 2 + (k // per_line) * (chip_h + gap) + chip_h / 2
+                cy = mid - chips_h / 2 + (k // per_line) * (chip_h + gap) + chip_h / 2
                 if value is None:
                     fill, fg, text, weight = TRACK, "#b9c0d4", "-", "normal"
                 elif value == s.page:
@@ -562,6 +657,7 @@ def gui():
             canvas.create_text(note_x, mid, text=s.reason, anchor="w", fill=TEXT, font=font(9))
 
     def build_trace_tab(result):
+        """One algorithm's tab: stat cards, final frames, grid view, step-by-step log."""
         page = add_scrolling_tab(result.algorithm)
         n = result.num_frames
 
@@ -598,15 +694,18 @@ def gui():
         log = tk.Canvas(page, bg=CARD, highlightbackground=BORDER, highlightthickness=1,
                         height=34 + log_layout(n)[2] * len(result.steps))
         log.pack(fill="x", pady=(0, 14))
+        # Redraw whenever the window is resized, because the log fills the full width.
         log.bind("<Configure>", lambda e: draw_log(log, result))
 
     def draw_bar(canvas, ratio):
+        """Progress bar: grey track with a green part as wide as the hit ratio."""
         canvas.delete("all")
         width = canvas.winfo_width()
         canvas.create_rectangle(0, 0, width, 8, fill=TRACK, outline="")
         canvas.create_rectangle(0, 0, width * ratio, 8, fill=HIT, outline="")
 
     def build_comparison_tab(results_list):
+        """Comparison tab: one card per algorithm; the best one gets a green border."""
         page = add_scrolling_tab("Comparison")
         fewest = min(r.faults for r in results_list)
 
@@ -649,7 +748,9 @@ def gui():
                      "LRU approximates it using past usage. FIFO ignores usage and can suffer "
                      "Belady's anomaly (more frames -> more faults).")).pack(fill="x", pady=(18, 0))
 
+    # ---- Button actions ----
     def run():
+        """Read the inputs, run the chosen algorithm(s), and show the result tabs."""
         try:
             refs = parse_reference_string(refs_var.get())
             n = validate_frames(frames_var.get())
@@ -665,7 +766,7 @@ def gui():
             for r in results_list:
                 build_trace_tab(r)
             build_comparison_tab(results_list)
-            notebook.select(len(results_list))
+            notebook.select(len(results_list))  # open the Comparison tab (the last one)
         else:
             build_trace_tab(ALGORITHMS[choice](refs, n))
         set_status(f"Simulation completed: {len(refs)} references, {n} frame(s), {choice}.")
@@ -685,6 +786,11 @@ def gui():
     root.bind("<Return>", lambda e: run())
     root.mainloop()
 
+
+# =====================================================================
+# 8. UNIT TESTS (python page_replacement.py --test)
+# Expected numbers come from the standard textbook examples.
+# =====================================================================
 
 TC1 = parse_reference_string("7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1")
 TC2 = parse_reference_string("1 2 3 4 1 2 5 1 2 3 4 5")
@@ -749,6 +855,10 @@ class TestAlgorithms(unittest.TestCase):
             validate_frames("abc")
         self.assertEqual(parse_reference_string("1,2, 3"), [1, 2, 3])
 
+
+# =====================================================================
+# 9. PROGRAM START: pick the mode from the command-line flag
+# =====================================================================
 
 if __name__ == "__main__":
     if "--test" in sys.argv:
