@@ -13,6 +13,7 @@
   --rust: #a2432a;
   --rust-soft: #fbeae3;
   --radius: 8px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
   font: 16px/1.5 system-ui, "Segoe UI", Roboto, sans-serif;
   color: var(--text);
@@ -34,17 +35,6 @@ h1, h2, h3, p { margin: 0; }
 .title-block { flex: 1; min-width: 0; }
 h1 { font-size: 1.2rem; line-height: 1.25; letter-spacing: -.01em; }
 .title-block p { color: var(--muted); font-size: .875rem; }
-.memory-mark {
-  flex: none;
-  width: 1.75rem;
-  height: 1.75rem;
-  border: 1px solid var(--teal);
-  border-radius: 4px;
-  background:
-    linear-gradient(var(--teal) 0 0) 3px 3px / 9px 9px no-repeat,
-    linear-gradient(var(--rust) 0 0) right 3px bottom 3px / 9px 9px no-repeat,
-    linear-gradient(var(--line-strong) 0 0) right 3px top 3px / 9px 9px no-repeat;
-}
 .engine {
   flex: none;
   display: inline-flex;
@@ -57,6 +47,7 @@ h1 { font-size: 1.2rem; line-height: 1.25; letter-spacing: -.01em; }
   font-weight: 650;
   color: var(--muted);
   background: var(--sunken);
+  transition: color .2s ease, background-color .2s ease, border-color .2s ease;
 }
 .engine::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: currentColor; }
 .engine[data-state=loading]::before { background: transparent; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.9s linear infinite; }
@@ -97,7 +88,7 @@ textarea { display: block; resize: vertical; min-height: 5rem; font-size: .875re
 .field .hint { margin-top: .3rem; }
 .form-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 button { min-height: 2.75rem; min-width: 2.75rem; border-radius: 6px; cursor: pointer; }
-.primary, .secondary { padding: .5rem 1rem; font-size: .9rem; font-weight: 700; }
+.primary, .secondary { padding: .5rem 1rem; font-size: .9rem; font-weight: 700; transition: background-color .15s ease, border-color .15s ease, transform 160ms var(--ease-out); }
 .primary { flex: 1; background: var(--teal); border: 1px solid var(--teal); color: white; }
 .primary:hover:not(:disabled) { background: var(--teal-dark); }
 .primary:disabled { background: #66737f; border-color: #66737f; cursor: wait; }
@@ -138,7 +129,7 @@ button { min-height: 2.75rem; min-width: 2.75rem; border-radius: 6px; cursor: po
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
-  transition: border-color .15s, box-shadow .15s;
+  transition: border-color .15s, box-shadow .15s, transform 160ms var(--ease-out);
 }
 .result-card:hover { border-color: var(--line-strong); }
 .result-card[aria-pressed=true] { border-color: var(--teal); box-shadow: inset 0 3px 0 var(--teal), 0 0 0 1px var(--teal); }
@@ -216,6 +207,29 @@ tbody tr.current th { box-shadow: inset 4px 0 0 var(--teal); }
 .badge.hit { background: var(--teal-soft); color: var(--teal); }
 .badge.fault { background: var(--rust-soft); color: var(--rust); }
 
+/* Motion */
+@keyframes enter { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes fill { from { transform: scaleX(0); } }
+@keyframes settle { from { opacity: 0; transform: scale(.6); } }
+/* backwards, not both: a held fill would override the :active press transform. */
+.title-block, .engine, .setup, .empty, .result-card, .stepper, .trace, .stale-banner, #error, .field-error {
+  animation: enter 220ms var(--ease-out) var(--delay, 0ms) backwards;
+}
+/* Page-load stagger uses animation-delay, not --delay, so children like .field-error don't inherit it. */
+.engine { animation-delay: 60ms; }
+.setup { animation-delay: 80ms; }
+.empty { animation-delay: 140ms; }
+.result-card:nth-child(2) { --delay: 50ms; }
+.result-card:nth-child(3) { --delay: 100ms; }
+.stepper { animation-delay: 120ms; }
+.trace { animation-delay: 180ms; }
+.hit-bar span { transform-origin: left; animation: fill 300ms var(--ease-out) var(--delay, 0ms) backwards; }
+.engine:not([data-state=loading])::before { animation: settle 300ms var(--ease-out); }
+@media (prefers-reduced-motion: no-preference) {
+  .primary:active:not(:disabled), .secondary:active:not([aria-disabled=true]), .result-card:active { transform: scale(.97); }
+}
+
 @media (max-width: 900px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .setup { position: static; }
@@ -230,4 +244,6 @@ tbody tr.current th { box-shadow: inset 4px 0 0 var(--teal); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before { transition: none !important; animation: none !important; }
+  /* Reduced motion drops movement, not feedback: entrances keep an opacity fade. */
+  .title-block, .engine, .setup, .empty, .result-card, .stepper, .trace, .stale-banner, #error, .field-error { animation: fade 220ms var(--ease-out) backwards !important; }
 }
