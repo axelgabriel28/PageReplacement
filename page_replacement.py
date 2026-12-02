@@ -7,22 +7,6 @@ Simulates three page-replacement algorithms used by operating systems:
   FIFO    - evict the page that was loaded first (the oldest one).
   LRU     - evict the page that was used least recently.
   Optimal - evict the page that will not be needed for the longest time.
-
-How to run:
-  python page_replacement.py          desktop window (tkinter)
-  python page_replacement.py --cli    text menu in the console
-  python page_replacement.py --test   run the unit tests
-
-Words used in this file:
-  reference string - the list of pages a program asks for, in order.
-  frame            - one slot of physical memory; it holds one page.
-  hit              - the requested page is already in a frame.
-  fault            - the requested page is not in memory and must be loaded.
-
-File layout:
-  1. Data classes      4. Running and comparing    7. Desktop GUI
-  2. Input checks      5. Text output              8. Unit tests
-  3. The algorithms    6. Console menu             9. Program start
 """
 import math
 import sys
@@ -38,12 +22,12 @@ from typing import List, Optional
 @dataclass
 class Step:
     """What memory looks like right after one page request."""
-    index: int                      # position in the reference string (starts at 1)
-    page: int                       # the page that was requested
-    frames: List[Optional[int]]     # page in each frame after this step (None = empty)
-    hit: bool                       # True = hit, False = fault
-    replaced: Optional[int] = None  # page that was evicted, if any
-    reason: str = ""                # short explanation shown to the user
+    index: int
+    page: int
+    frames: List[Optional[int]]
+    hit: bool
+    replaced: Optional[int] = None
+    reason: str = ""
 
 
 @dataclass
@@ -117,22 +101,14 @@ def validate_frames(value) -> int:
 
 
 # =====================================================================
-# 3. THE ALGORITHMS
-#
-# All three walk the reference string one page at a time. For each page:
-#   HIT                  - page is already in a frame, so nothing is loaded.
-#   FAULT, free frame    - load the page into the first empty frame.
-#   FAULT, memory full   - pick a "victim" page and put the new page in its frame.
-#
-# The only difference between the three is HOW they pick the victim.
-# "time" below is the position of the current request: 1, 2, 3, ...
+# 3. THE ALGORITHMS: FIFO, LRU and Optimal, each picks a victim page differently
 # =====================================================================
 
 def fifo(refs: List[int], num_frames: int) -> SimulationResult:
     """First-In, First-Out: evict the page that has been in memory the longest."""
     result = SimulationResult("FIFO", list(refs), num_frames)
     frames: List[Optional[int]] = [None] * num_frames
-    oldest = 0  # frame holding the oldest page; frames fill 0, 1, 2, ... so it starts at 0
+    oldest = 0
 
     for time, page in enumerate(refs, start=1):
         if page in frames:
@@ -143,7 +119,7 @@ def fifo(refs: List[int], num_frames: int) -> SimulationResult:
         else:
             victim = frames[oldest]
             frames[oldest] = page
-            oldest = (oldest + 1) % num_frames  # next frame now holds the oldest page (wraps to 0)
+            oldest = (oldest + 1) % num_frames
             result.record(time, page, frames, hit=False, replaced=victim,
                           reason=f"Replaced oldest page {victim}")
     return result
@@ -153,7 +129,7 @@ def lru(refs: List[int], num_frames: int) -> SimulationResult:
     """Least Recently Used: evict the page whose last use is furthest in the past."""
     result = SimulationResult("LRU", list(refs), num_frames)
     frames: List[Optional[int]] = [None] * num_frames
-    last_used = {}  # page -> time it was last requested
+    last_used = {}
 
     for time, page in enumerate(refs, start=1):
         if page in frames:
@@ -165,7 +141,7 @@ def lru(refs: List[int], num_frames: int) -> SimulationResult:
             last_used[page] = time
             result.record(time, page, frames, hit=False, reason="Free frame available")
         else:
-            victim = min(frames, key=lambda p: last_used[p])  # smallest time = used longest ago
+            victim = min(frames, key=lambda p: last_used[p])
             victim_last = last_used[victim]
             frames[frames.index(victim)] = page
             last_used[page] = time
@@ -183,7 +159,7 @@ def optimal(refs: List[int], num_frames: int) -> SimulationResult:
     """
     result = SimulationResult("Optimal", list(refs), num_frames)
     frames: List[Optional[int]] = [None] * num_frames
-    load_time = {}  # page -> time it was loaded (only used to break ties)
+    load_time = {}
 
     for time, page in enumerate(refs, start=1):
         if page in frames:
@@ -193,15 +169,12 @@ def optimal(refs: List[int], num_frames: int) -> SimulationResult:
             load_time[page] = time
             result.record(time, page, frames, hit=False, reason="Free frame available")
         else:
-            future = refs[time:]  # the requests that come after this one
+            future = refs[time:]
             never_again = [p for p in frames if p not in future]
             if never_again:
-                # A page that is never needed again is the perfect victim.
-                # If there are several, evict the one loaded first (like FIFO).
                 victim = min(never_again, key=lambda p: load_time[p])
                 reason = f"Replaced page {victim} (never used again)"
             else:
-                # Every page is needed again: evict the one needed farthest in the future.
                 victim = max(frames, key=future.index)
                 next_use = time + 1 + future.index(victim)
                 reason = f"Replaced page {victim} (next used at ref {next_use}, farthest)"
@@ -212,7 +185,7 @@ def optimal(refs: List[int], num_frames: int) -> SimulationResult:
 
 
 # =====================================================================
-# 4. RUNNING AND COMPARING
+# 4. RUNNING AND COMPARING: run every algorithm and find the one with fewest faults
 # =====================================================================
 
 ALGORITHMS = {"FIFO": fifo, "LRU": lru, "Optimal": optimal}
@@ -282,7 +255,7 @@ def render_comparison(results) -> str:
 
 
 # =====================================================================
-# 6. CONSOLE MENU (python page_replacement.py --cli)
+# 6. CONSOLE MENU: text menu in the terminal (--cli)
 # =====================================================================
 
 def read_inputs_cli():
@@ -302,7 +275,7 @@ def read_inputs_cli():
 def cli():
     menu = ("\n" + "=" * 36 + "\n PAGE REPLACEMENT SIMULATOR\n" + "=" * 36 +
             "\n1. FIFO\n2. LRU\n3. Optimal\n4. Compare All Algorithms\n5. Exit\n")
-    names = list(ALGORITHMS)  # ["FIFO", "LRU", "Optimal"], so option 1 -> names[0]
+    names = list(ALGORITHMS)
     while True:
         print(menu)
         choice = input("Select option: ").strip()
@@ -324,14 +297,13 @@ def cli():
 
 
 # =====================================================================
-# 7. DESKTOP GUI (tkinter). Only shows results; all the logic is above.
+# 7. DESKTOP GUI: tkinter window that only shows results, all logic is above
 # =====================================================================
 
 def gui():
     import tkinter as tk
     from tkinter import ttk, messagebox, font as tkfont
 
-    # ---- Colors ----
     BG = "#f5f7fb"
     CARD = "#ffffff"
     BORDER = "#e3e8f2"
@@ -347,7 +319,6 @@ def gui():
     FAULT = "#e03131"
     FAULT_LIGHT = "#ffe3e3"
 
-    # ---- Main window ----
     root = tk.Tk()
     root.title("Page Replacement Simulator")
     root.geometry("1040x760")
@@ -359,7 +330,6 @@ def gui():
         icon = tk.PhotoImage(width=size, height=size)
         radius = 8
         for y in range(size):
-            # Near the top and bottom edge, indent the row so the corners look round.
             edge = min(y + 0.5, size - y - 0.5)
             inset = 0
             if edge < radius:
@@ -373,7 +343,6 @@ def gui():
     app_icon = make_icon()
     root.iconphoto(True, app_icon)
 
-    # ---- Fonts and widget styles ----
     available = set(tkfont.families())
     family = next((f for f in ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Ubuntu", "DejaVu Sans")
                    if f in available), tkfont.nametofont("TkDefaultFont").actual("family"))
@@ -395,13 +364,11 @@ def gui():
                         bordercolor=CARD, lightcolor=TRACK, darkcolor=TRACK,
                         arrowcolor=MUTED)
 
-    # ---- Values typed or picked by the user ----
     refs_var = tk.StringVar(value=DEFAULT_REFS)
     frames_var = tk.StringVar(value=DEFAULT_FRAMES)
     algo_var = tk.StringVar(value="Compare All")
     status_var = tk.StringVar(value="Pick an algorithm and press Run.")
 
-    # ---- Small reusable widgets ----
     def make_button(parent, text, command, bg, hover, fg="white"):
         """A flat button made from a Label, so its colors look the same on every OS."""
         label = tk.Label(parent, text=text, bg=bg, fg=fg, font=font(10, "bold"),
@@ -430,13 +397,11 @@ def gui():
         var.trace_add("write", refresh)
         refresh()
 
-    # ---- Title ----
     tk.Label(root, text="Page Replacement Simulator", bg=BG, fg=TEXT, anchor="w",
              font=font(18, "bold")).pack(fill="x", padx=28, pady=(22, 0))
     tk.Label(root, text="Compare FIFO, LRU and Optimal on any page-reference string",
              bg=BG, fg=MUTED, anchor="w", font=font(10)).pack(fill="x", padx=28)
 
-    # ---- Input form: reference string | frames | algorithm | buttons ----
     card = tk.Frame(root, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
     card.pack(fill="x", padx=28, pady=(16, 0))
     form = tk.Frame(card, bg=CARD)
@@ -469,13 +434,11 @@ def gui():
                             font=font(10))
     status_label.pack(fill="x", padx=28, pady=(10, 0))
 
-    # ---- Results area: one notebook tab per algorithm ----
     results = tk.Frame(root, bg=BG)
     results.pack(fill="both", expand=True, padx=28, pady=(10, 22))
     notebook = ttk.Notebook(results)
     notebook.pack(fill="both", expand=True)
 
-    # Message shown in the results area before the first run.
     placeholder = tk.Frame(results, bg=BG)
     tk.Label(placeholder, text="No simulation yet", bg=BG, fg=TEXT,
              font=font(15, "bold")).pack()
@@ -489,7 +452,7 @@ def gui():
     def hide_placeholder():
         placeholder.place_forget()
 
-    scrollers = {}  # tab id -> its scrolling canvas, used by the mouse wheel
+    scrollers = {}
 
     def clear_tabs():
         for tab in notebook.tabs():
@@ -576,7 +539,6 @@ def gui():
                 if value is None:
                     cell(col, r, CELL, "-", "#b9c0d4")
                 elif value == s.page:
-                    # Highlight the frame that holds the requested page (green hit, red fault).
                     cell(col, r, HIT_LIGHT if s.hit else FAULT_LIGHT, str(value),
                          HIT_DARK if s.hit else FAULT, "bold")
                 else:
@@ -606,7 +568,6 @@ def gui():
         n = result.num_frames
         head_h, chip_w, chip_h, gap = 34, 34, 28, 6
         per_line, lines, row_h = log_layout(n)
-        # x position of each column ("_c" = center of the column, "_x" = left edge)
         page_c = 46
         frames_x = 100
         frames_w = max(140, per_line * (chip_w + gap))
@@ -623,7 +584,7 @@ def gui():
             canvas.create_text(x, head_h / 2, text=text, anchor=anchor, fill=TEXT,
                                font=font(9, "bold"))
 
-        chips_h = lines * (chip_h + gap) - gap  # height of all chip lines stacked together
+        chips_h = lines * (chip_h + gap) - gap
         for i, s in enumerate(result.steps):
             top = head_h + i * row_h
             mid = top + row_h / 2
@@ -694,7 +655,6 @@ def gui():
         log = tk.Canvas(page, bg=CARD, highlightbackground=BORDER, highlightthickness=1,
                         height=34 + log_layout(n)[2] * len(result.steps))
         log.pack(fill="x", pady=(0, 14))
-        # Redraw whenever the window is resized, because the log fills the full width.
         log.bind("<Configure>", lambda e: draw_log(log, result))
 
     def draw_bar(canvas, ratio):
@@ -748,7 +708,6 @@ def gui():
                      "LRU approximates it using past usage. FIFO ignores usage and can suffer "
                      "Belady's anomaly (more frames -> more faults).")).pack(fill="x", pady=(18, 0))
 
-    # ---- Button actions ----
     def run():
         """Read the inputs, run the chosen algorithm(s), and show the result tabs."""
         try:
@@ -766,7 +725,7 @@ def gui():
             for r in results_list:
                 build_trace_tab(r)
             build_comparison_tab(results_list)
-            notebook.select(len(results_list))  # open the Comparison tab (the last one)
+            notebook.select(len(results_list))
         else:
             build_trace_tab(ALGORITHMS[choice](refs, n))
         set_status(f"Simulation completed: {len(refs)} references, {n} frame(s), {choice}.")
@@ -788,8 +747,7 @@ def gui():
 
 
 # =====================================================================
-# 8. UNIT TESTS (python page_replacement.py --test)
-# Expected numbers come from the standard textbook examples.
+# 8. UNIT TESTS: check fault counts against textbook examples (--test)
 # =====================================================================
 
 TC1 = parse_reference_string("7 0 1 2 0 3 0 4 2 3 0 3 2 1 2 0 1 7 0 1")
